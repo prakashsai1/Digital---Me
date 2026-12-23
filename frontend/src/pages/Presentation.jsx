@@ -1,6 +1,6 @@
 
 import "./Presentation.css";
-import profileImage from "../assets/profile.jpg";
+import profileImage from "../assets/Profile.jpg";
 
 const skills = [
   "Python",
