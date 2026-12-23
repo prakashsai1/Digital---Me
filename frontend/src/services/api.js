@@ -1,19 +1,22 @@
-
-const API_URL = (
-  import.meta.env.VITE_API_URL ||
-  "http://127.0.0.1:8001"
-).replace(/\/$/, "");
-
+const API_URL = "https://digital-me-production-204a057b.up.railway.app";
 const TOKEN_KEY = "digital_me_access_token";
 
 export async function apiFetch(endpoint, options = {}) {
   const token = localStorage.getItem(TOKEN_KEY);
 
+  // Detect file uploads (FormData)
+  const isFormData =
+    typeof FormData !== "undefined" &&
+    options.body instanceof FormData;
+
   const headers = {
-    ...(options.body ? { "Content-Type": "application/json" } : {}),
+    ...(!isFormData && options.body
+      ? { "Content-Type": "application/json" }
+      : {}),
     ...options.headers,
   };
 
+  // Attach authentication token
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -23,6 +26,7 @@ export async function apiFetch(endpoint, options = {}) {
     headers,
   });
 
+  // Handle expired or invalid sessions
   if (response.status === 401) {
     localStorage.removeItem(TOKEN_KEY);
     window.dispatchEvent(new Event("auth-expired"));

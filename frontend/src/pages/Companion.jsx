@@ -35,6 +35,12 @@ function Companion({ onLogout, user }) {
   const learningSaveInProgressRef = useRef(false);
   const [dashboardData, setDashboardData] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [documents, setDocuments] = useState([]);
+  const [documentsLoading, setDocumentsLoading] = useState(false);
+  const [documentUploading, setDocumentUploading] = useState(false);
+  const [documentError, setDocumentError] = useState("");
+  const [documentSuccess, setDocumentSuccess] = useState("");
+  const documentInputRef = useRef(null);
 
   const messagesEndRef = useRef(null);
   const initializedRef = useRef(false);
@@ -552,6 +558,83 @@ function Companion({ onLogout, user }) {
     } catch (err) { setError(err.message); }
   };
 
+  // Load documents belonging to the signed-in user.
+  const loadDocuments = async () => {
+    setDocumentsLoading(true);
+    setDocumentError("");
+    try {
+      const response = await apiFetch("/documents");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not load documents.");
+      setDocuments(data.documents || []);
+    } catch (err) {
+      setDocumentError(err.message);
+    } finally {
+      setDocumentsLoading(false);
+    }
+  };
+
+  const openDocumentsView = async () => {
+    setActiveView("documents");
+    setDocumentSuccess("");
+    await loadDocuments();
+  };
+
+  const uploadDocument = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const extension = file.name.split(".").pop()?.toLowerCase();
+    if (!["pdf", "docx"].includes(extension)) {
+      setDocumentError("Only PDF and DOCX files are supported.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setDocumentError("The maximum file size is 10 MB.");
+      event.target.value = "";
+      return;
+    }
+
+    setDocumentUploading(true);
+    setDocumentError("");
+    setDocumentSuccess("");
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await apiFetch("/documents/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Document upload failed.");
+      setDocumentSuccess(`${data.document?.filename || file.name} uploaded and processed successfully.`);
+      await loadDocuments();
+      await loadDashboard();
+    } catch (err) {
+      setDocumentError(err.message);
+    } finally {
+      setDocumentUploading(false);
+      event.target.value = "";
+    }
+  };
+
+  const deleteDocument = async (document) => {
+    if (!window.confirm(`Delete "${document.filename}"? This also removes its searchable text.`)) return;
+    setDocumentError("");
+    setDocumentSuccess("");
+    try {
+      const response = await apiFetch(`/documents/${document.id}`, { method: "DELETE" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not delete document.");
+      setDocumentSuccess(`${document.filename} deleted.`);
+      await loadDocuments();
+      await loadDashboard();
+    } catch (err) {
+      setDocumentError(err.message);
+    }
+  };
+
   // Send a message to DIGITAL ME
   const handleSend = async () => {
     const userMessage = input.trim();
@@ -870,14 +953,15 @@ function Companion({ onLogout, user }) {
             ☰
           </button>
 
-          <h1>{activeView === "chat" ? "AI Companion" : activeView === "goals" ? "Goals & Tasks" : activeView === "learning" ? "Learning & Achievements" : "Dashboard & Analytics"}</h1>
-          <p>{activeView === "chat" ? "Your personal AI assistant" : activeView === "goals" ? "Plan your goals, manage tasks and track progress" : activeView === "learning" ? "Track your learning journey" : "See your DIGITAL ME progress at a glance"}</p>
+          <h1>{activeView === "chat" ? "AI Companion" : activeView === "goals" ? "Goals & Tasks" : activeView === "learning" ? "Learning & Achievements" : activeView === "documents" ? "Documents" : "Dashboard & Analytics"}</h1>
+          <p>{activeView === "chat" ? "Your personal AI assistant" : activeView === "goals" ? "Plan your goals, manage tasks and track progress" : activeView === "learning" ? "Track your learning journey" : activeView === "documents" ? "Upload and manage your personal documents" : "See your DIGITAL ME progress at a glance"}</p>
         </div>
 
         <div className="companion-tabs">
           <button className={activeView === "chat" ? "active" : ""} onClick={() => setActiveView("chat")}>AI Chat</button>
           <button className={activeView === "goals" ? "active" : ""} onClick={openGoalsView}>Goals & Tasks</button>
           <button className={activeView === "learning" ? "active" : ""} onClick={openLearningView}>Learning</button>
+          <button className={activeView === "documents" ? "active" : ""} onClick={openDocumentsView}>Documents</button>
           <button className={activeView === "dashboard" ? "active" : ""} onClick={openDashboardView}>Dashboard</button>
         </div>
 
@@ -965,6 +1049,74 @@ function Companion({ onLogout, user }) {
           </div>
 
         </div>
+        ) : activeView === "documents" ? (
+          <section className="goals-workspace">
+            <div className="goals-heading-row">
+              <div>
+                <h2>Your Documents</h2>
+                <p>Upload PDF or DOCX files so DIGITAL ME can use their contents when answering your questions.</p>
+              </div>
+              <button
+                type="button"
+                className="goal-primary-button"
+                onClick={() => documentInputRef.current?.click()}
+                disabled={documentUploading}
+              >
+                {documentUploading ? "Uploading..." : "＋ Upload Document"}
+              </button>
+              <input
+                ref={documentInputRef}
+                type="file"
+                accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                onChange={uploadDocument}
+                style={{ display: "none" }}
+              />
+            </div>
+
+            <p style={{ color: "#aaa0b8", fontSize: 13, marginTop: 0 }}>
+              Supported formats: PDF and DOCX · Maximum size: 10 MB
+            </p>
+            {documentError && <div className="chat-error" role="alert">{documentError}</div>}
+            {documentSuccess && <div role="status" style={{ background: "#173326", border: "1px solid #286344", color: "#a8efc5", borderRadius: 10, padding: 12, margin: "12px 0" }}>{documentSuccess}</div>}
+
+            <div className="goals-heading-row" style={{ marginTop: 24 }}>
+              <div><h3>Uploaded files ({documents.length})</h3></div>
+              <button type="button" className="goal-secondary-button" onClick={loadDocuments} disabled={documentsLoading}>
+                {documentsLoading ? "Refreshing..." : "↻ Refresh"}
+              </button>
+            </div>
+
+            {documentsLoading ? (
+              <p className="goals-empty">Loading documents...</p>
+            ) : documents.length === 0 ? (
+              <div className="goals-empty">
+                <h3>No documents uploaded yet</h3>
+                <p>Upload a PDF or DOCX file to start asking DIGITAL ME questions about it.</p>
+              </div>
+            ) : (
+              <div className="goal-task-list">
+                {documents.map((document) => (
+                  <article className="goal-task-card" key={document.id}>
+                    <div className="task-main">
+                      <h4>📄 {document.filename}</h4>
+                      <div className="task-meta">
+                        <span>{String(document.file_type || "").toUpperCase()}</span>
+                        <span>{(document.file_size / 1024).toFixed(1)} KB</span>
+                        <span>{document.chunk_count} searchable sections</span>
+                        <span>{document.status}</span>
+                      </div>
+                    </div>
+                    <div className="task-controls">
+                      <button type="button" className="goal-danger-button" onClick={() => deleteDocument(document)}>Delete</button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+            <p style={{ color: "#aaa0b8", fontSize: 13, marginTop: 20 }}>
+              Tip: After uploading, return to AI Chat and ask a question that refers to your document.
+            </p>
+          </section>
         ) : activeView === "dashboard" ? (
           <section className="goals-workspace">
             <div className="goals-heading-row">
