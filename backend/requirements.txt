@@ -4,3 +4,4 @@ google-genai==3.6.1
 pydantic==2.14.3
 python-dotenv==1.2.4
 python-multipart==0.0.37
+pypdf
