@@ -79,23 +79,44 @@ function AppContent() {
     return <div>Checking your session...</div>;
   }
 
-  if (!user) {
-    return <Login onLogin={handleLogin} />;
-  }
-
   return (
     <Routes>
+      {/* Public welcome page */}
       <Route path="/" element={<Home />} />
-      <Route path="/presentation" element={<Presentation />} />
+
+      {/* Public presentation page */}
+      <Route
+        path="/presentation"
+        element={<Presentation />}
+      />
+
+      {/* Companion requires login */}
       <Route
         path="/companion"
         element={
-          <Companion
-            onLogout={handleLogout}
-            user={user}
-          />
+          user ? (
+            <Companion
+              onLogout={handleLogout}
+              user={user}
+            />
+          ) : (
+            <Login onLogin={handleLogin} />
+          )
         }
       />
+
+      {/* Login route */}
+      <Route
+        path="/login"
+        element={
+          user ? (
+            <Navigate to="/companion" replace />
+          ) : (
+            <Login onLogin={handleLogin} />
+          )
+        }
+      />
+
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

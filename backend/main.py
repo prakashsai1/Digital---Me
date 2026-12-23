@@ -275,8 +275,12 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
         "http://localhost:4173",
         "http://127.0.0.1:4173",
+        "http://localhost:5175",
+        "http://127.0.0.1:5175",
          "https://digital-me-three.vercel.app"
     ],
     allow_credentials=True,
@@ -1571,25 +1575,56 @@ DOCUMENT_STOP_WORDS = {
     "those", "i", "me", "my", "you", "your", "we", "our", "what", "which",
     "who", "when", "where", "why", "how", "do", "does", "did", "can",
     "could", "would", "should", "according", "uploaded", "document", "file",
-    "pdf", "resume", "tell", "show", "give", "please"
+    "pdf", "docx", "resume", "paper", "tell", "show", "give", "please",
+    "explain", "describe", "list", "provide", "based", "mentioned"
+}
+
+# Small domain vocabulary expansions help natural-language questions match
+# terminology used in technical documents. These are retrieval hints, not facts.
+DOCUMENT_QUERY_EXPANSIONS = {
+    "transformer": {"attention", "encoder", "decoder", "feed", "forward", "positional"},
+    "transformers": {"attention", "encoder", "decoder", "feed", "forward", "positional"},
+    "architecture": {"component", "components", "encoder", "decoder", "attention"},
+    "components": {"component", "module", "block", "layer"},
+    "component": {"components", "module", "block", "layer"},
+    "self-attention": {"attention", "query", "key", "value"},
+    "attention": {"self", "multihead", "multi", "head"},
+    "multihead": {"attention", "heads"},
+    "encoder": {"encoding", "self", "attention", "feed", "forward"},
+    "decoder": {"decoding", "masked", "attention", "encoder"},
+    "embedding": {"embeddings", "vector", "representation"},
+    "embeddings": {"embedding", "vector", "representation"},
+    "position": {"positional", "encoding"},
+    "positional": {"position", "encoding"},
 }
 
 
-def retrieve_document_context(query: str, max_chunks: int = 6, max_chars: int = 9000) -> str:
-    """Find relevant uploaded document chunks using lightweight keyword matching.
+def _document_tokens(text: str) -> list[str]:
+    """Normalize text into searchable terms while retaining technical tokens."""
+    tokens = re.findall(r"[a-zA-Z0-9+#.]+", (text or "").lower())
+    normalized = []
+    for token in tokens:
+        token = token.strip(".")
+        if len(token) > 1 and token not in DOCUMENT_STOP_WORDS:
+            normalized.append(token)
+    return normalized
 
-    This version does not require an embedding model or external vector database.
-    It works with the text chunks already stored in SQLite.
+
+def retrieve_document_context(query: str, max_chunks: int = 8, max_chars: int = 12000) -> str:
+    """Retrieve the most relevant document passages using a lightweight BM25 ranker.
+
+    Searches every processed document chunk, considers filenames and exact phrases,
+    and adds adjacent chunks to preserve context around a relevant passage.
+    No external embedding service or vector database is required.
     """
-    query_terms = {
-        term.lower() for term in re.findall(r"[a-zA-Z0-9+#.]+", query)
-        if len(term) > 1 and term.lower() not in DOCUMENT_STOP_WORDS
-    }
-    lowered_query = query.lower()
-    document_intent = any(
-        word in lowered_query
-        for word in ("resume", "cv", "uploaded", "document", "pdf", "docx", "file")
-    )
+    query_text = (query or "").strip()
+    query_terms = set(_document_tokens(query_text))
+    if not query_terms:
+        return "No relevant uploaded document text was found for this question."
+
+    expanded_terms = set(query_terms)
+    for term in query_terms:
+        expanded_terms.update(DOCUMENT_QUERY_EXPANSIONS.get(term, set()))
 
     with get_connection() as connection:
         rows = connection.execute("""
@@ -1601,63 +1636,130 @@ def retrieve_document_context(query: str, max_chunks: int = 6, max_chars: int = 
             FROM document_chunks c
             JOIN documents d ON d.id = c.document_id
             WHERE d.status = 'processed'
-            ORDER BY d.created_at DESC, d.id DESC, c.chunk_index ASC
+            ORDER BY d.id DESC, c.chunk_index ASC
         """).fetchall()
 
     if not rows:
         return "No uploaded documents are currently available."
 
-    ranked = []
+    # Document frequency is calculated across all chunks for BM25 scoring.
+    tokenized_rows = []
+    document_frequency = {}
     for row in rows:
-        content = row["content"]
-        content_terms = {
-            term.lower() for term in re.findall(r"[a-zA-Z0-9+#.]+", content)
-        }
-        score = len(query_terms.intersection(content_terms))
+        tokens = _document_tokens(row["content"])
+        frequencies = {}
+        for token in tokens:
+            frequencies[token] = frequencies.get(token, 0) + 1
+        for token in frequencies:
+            document_frequency[token] = document_frequency.get(token, 0) + 1
+        tokenized_rows.append((row, tokens, frequencies))
 
-        # Give a small boost when an exact query phrase occurs in the chunk.
-        if len(lowered_query) >= 5 and lowered_query in content.lower():
-            score += 5
+    total_chunks = len(rows)
+    average_length = (
+        sum(len(tokens) for _, tokens, _ in tokenized_rows) / total_chunks
+        if total_chunks else 1
+    ) or 1
+    query_lower = re.sub(r"\s+", " ", query_text.lower())
+    scored = []
 
-        ranked.append((score, row))
+    for row, tokens, frequencies in tokenized_rows:
+        length = len(tokens) or 1
+        score = 0.0
 
-    ranked.sort(key=lambda item: (item[0], -item[1]["document_id"], -item[1]["chunk_index"]), reverse=True)
+        for term in expanded_terms:
+            frequency = frequencies.get(term, 0)
+            if not frequency:
+                continue
+            df = document_frequency.get(term, 0)
+            inverse_frequency = max(
+                0.0,
+                __import__("math").log(1 + (total_chunks - df + 0.5) / (df + 0.5))
+            )
+            k1, b = 1.5, 0.75
+            denominator = frequency + k1 * (1 - b + b * length / average_length)
+            weight = 1.0 if term in query_terms else 0.45
+            score += weight * inverse_frequency * (
+                frequency * (k1 + 1) / denominator
+            )
 
-    # For explicit questions about an uploaded file, include the most recent
-    # document's opening chunks even if the question uses different wording.
-    if document_intent:
-        latest_document_id = rows[0]["document_id"]
-        selected = [
-            row for row in rows
-            if row["document_id"] == latest_document_id
-        ][:max_chunks]
-        # Add any strong matches from other uploaded documents.
-        selected_ids = {(row["document_id"], row["chunk_index"]) for row in selected}
-        for score, row in ranked:
-            key = (row["document_id"], row["chunk_index"])
-            if score > 0 and key not in selected_ids and len(selected) < max_chunks:
-                selected.append(row)
-                selected_ids.add(key)
-    else:
-        selected = [row for score, row in ranked if score > 0][:max_chunks]
+        content_lower = row["content"].lower()
+        if len(query_lower) >= 5 and query_lower in content_lower:
+            score += 3.0
 
-    if not selected:
+        # Match meaningful filename terms, useful when the user names a PDF.
+        filename_terms = set(_document_tokens(row["filename"]))
+        score += 1.25 * len(query_terms.intersection(filename_terms))
+
+        # A small coverage bonus rewards passages that contain several query terms.
+        matched = len(query_terms.intersection(frequencies))
+        if len(query_terms) > 1:
+            score += 0.35 * matched / len(query_terms)
+
+        if score > 0:
+            scored.append((score, row))
+
+    if not scored:
         return "No relevant uploaded document text was found for this question."
+
+    scored.sort(
+        key=lambda item: (
+            item[0],
+            -item[1]["document_id"],
+            -item[1]["chunk_index"]
+        ),
+        reverse=True
+    )
+
+    # Select the strongest passages first, then add neighboring chunks so a
+    # definition or explanation split across chunk boundaries remains readable.
+    selected = {}
+    for score, row in scored:
+        key = (row["document_id"], row["chunk_index"])
+        selected[key] = (score, row)
+        if len(selected) >= max_chunks:
+            break
+
+    selected_keys = list(selected.keys())
+    neighbor_candidates = []
+    row_lookup = {
+        (row["document_id"], row["chunk_index"]): row
+        for row in rows
+    }
+    for document_id, chunk_index in selected_keys:
+        for neighbor_index in (chunk_index - 1, chunk_index + 1):
+            neighbor_key = (document_id, neighbor_index)
+            neighbor = row_lookup.get(neighbor_key)
+            if neighbor is not None and neighbor_key not in selected:
+                neighbor_candidates.append((neighbor_key, neighbor))
+
+    # Neighbors are supplementary and only included when there is room.
+    for key, row in neighbor_candidates:
+        if len(selected) >= max_chunks + 2:
+            break
+        selected[key] = (0.0, row)
+
+    ordered = sorted(
+        selected.values(),
+        key=lambda item: (item[1]["document_id"], item[1]["chunk_index"])
+    )
 
     sections = []
     total_chars = 0
-    for row in selected:
+    for _, row in ordered:
         section = (
             f"[Document: {row['filename']} | Chunk: {row['chunk_index'] + 1}]\n"
             f"{row['content']}"
         )
-        if total_chars + len(section) > max_chars:
-            remaining = max_chars - total_chars
-            if remaining > 200:
-                sections.append(section[:remaining])
+        separator_size = 9 if sections else 0
+        available = max_chars - total_chars - separator_size
+        if available <= 0:
+            break
+        if len(section) > available:
+            if available > 250:
+                sections.append(section[:available])
             break
         sections.append(section)
-        total_chars += len(section)
+        total_chars += len(section) + separator_size
 
     return "\n\n---\n\n".join(sections)
 
