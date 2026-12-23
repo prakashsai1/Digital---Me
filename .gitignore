@@ -1,0 +1,60 @@
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+ENV/
+
+# SQLite database and backups
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Uploaded private documents
+backend/uploads/
+uploads/
+
+# Node.js
+node_modules/
+frontend/node_modules/
+
+# Build files
+dist/
+frontend/dist/
+build/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# JWT and application secrets
+.jwt_secret_key
+backend/.jwt_secret_key
+
+# User-specific databases
+user_databases/
+
+# Database backups and journals
+*.db-*
+*.sqlite-*
+
+# Local backup files
+backend/*_backup.py
+backend/*_step*_backup.py
